@@ -62,22 +62,48 @@ To migrate to a scraped knowledge base: replace `CHUNKS` with content loaded fro
 
 ## Setup
 
+### Docker (recommended)
+
+Requires Docker with the Compose plugin.
+
+```bash
+docker compose up --build
+```
+
+- Backend: `http://localhost:8000`
+- Frontend: `http://localhost:8501`
+
+The frontend automatically points to the backend service inside the compose network. Stop everything with `Ctrl-C` or `docker compose down`.
+
+### Local (no Docker)
+
 Requires Python 3.12 and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-# install dependencies (first time only)
+# install backend dependencies
 uv sync
+
+# install frontend dependencies (first time only)
+cd frontend && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && cd ..
 ```
 
 ---
 
-## Run
+## Run (local, no Docker)
+
+Terminal 1 — backend:
 
 ```bash
 uv run uvicorn cai_voicebot.main:app --reload
 ```
 
-The server starts on `http://localhost:8000`.
+Terminal 2 — frontend:
+
+```bash
+cd frontend && .venv/bin/streamlit run app.py
+```
+
+The backend starts on `http://localhost:8000`, the frontend on `http://localhost:8501`.
 
 To expose it to Vapi via ngrok:
 
@@ -220,9 +246,9 @@ FastAPI serves auto-generated docs at `http://localhost:8000/docs` — you can t
 
 ## What's next (planned steps)
 
-- **Step 3** – Small frontend to display booked appointments and conversation logs
+- ~~**Step 3** – Small frontend to display booked appointments and conversation logs~~ ✅
 - **Step 4** – PostgreSQL persistence for appointments
-- **Step 5** – Docker + docker-compose (backend, db, frontend)
+- ~~**Step 5** – Docker + docker-compose (backend + frontend)~~ ✅
 - **Step 6** – Vapi agent configuration export and setup guide
 - **Step 7** – JS-capable scraper (Playwright) to replace hardcoded chunks with live website content
 

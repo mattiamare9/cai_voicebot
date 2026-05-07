@@ -1,3 +1,5 @@
+import os
+
 import requests
 import streamlit as st
 
@@ -16,7 +18,7 @@ with st.sidebar:
 
     backend_url = st.text_input(
         "Backend URL",
-        value="http://localhost:8000",
+        value=os.environ.get("BACKEND_URL", "http://localhost:8000"),
         help="Indirizzo del server FastAPI",
     )
 
