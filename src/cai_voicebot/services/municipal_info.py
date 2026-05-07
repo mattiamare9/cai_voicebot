@@ -1,3 +1,5 @@
+from cai_voicebot.services.rag_index import RagIndex
+
 OFFICES = [
     {
         "name": "Anagrafe e Stato Civile",
@@ -57,116 +59,93 @@ OFFICES = [
     },
 ]
 
-_GENERAL_INFO = {
-    "indirizzo": "Piazza Libertà, 28 – 33033 Codroipo (UD)",
-    "centralino": "0432 905111",
-    "email": "comune@comune.codroipo.ud.it",
-    "pec": "comune.codroipo@certgov.fvg.it",
-    "sito": "https://www.comune.codroipo.ud.it",
-    "orari_generali": "Lunedì–Venerdì: 09:00–12:30 | Martedì e Giovedì pomeriggio: 15:00–17:00",
-}
+# ---------------------------------------------------------------------------
+# Knowledge base: flat text chunks fed into the TF-IDF index.
+# Each chunk is self-contained so the retrieved text can be passed directly
+# to the Vapi agent as context.
+#
+# To migrate to a scraped knowledge base:
+#   1. Run a Playwright scraper over comune.codroipo.ud.it
+#   2. Split the extracted text into ~300-token chunks
+#   3. Save to data/scraped_chunks.json
+#   4. Replace CHUNKS with: json.loads(Path("data/scraped_chunks.json").read_text())
+#   The RagIndex.fit() call below requires no other change.
+# ---------------------------------------------------------------------------
 
-_KEYWORDS: dict[str, str] = {
-    "carta d'identità": "anagrafe",
-    "carta identita": "anagrafe",
-    "residenza": "anagrafe",
-    "certificat": "anagrafe",
-    "nascita": "anagrafe",
-    "matrimonio": "anagrafe",
-    "stato civile": "anagrafe",
-    "imu": "tributi",
-    "tari": "tributi",
-    "tribut": "tributi",
-    "irpef": "tributi",
-    "imposta": "tributi",
-    "edilizia": "edilizia",
-    "costruire": "edilizia",
-    "scia": "edilizia",
-    "agibilità": "edilizia",
-    "catastale": "edilizia",
-    "permesso di costruire": "edilizia",
-    "social": "sociali",
-    "maternità": "sociali",
-    "anzian": "sociali",
-    "disabil": "sociali",
-    "contribut": "sociali",
-    "bonus": "sociali",
-    "polizia": "polizia",
-    "ztl": "polizia",
-    "contrassegno": "polizia",
-    "sinistro": "polizia",
-    "suolo pubblico": "polizia",
-    "indirizzo": "generale",
-    "telefono": "generale",
-    "email": "generale",
-    "contatt": "generale",
-    "orari": "generale",
-    "sede": "generale",
-    "dove": "generale",
-}
+CHUNKS: list[str] = [
+    # --- General info ---
+    (
+        "Comune di Codroipo. "
+        "Indirizzo: Piazza Libertà 28, 33033 Codroipo (UD). "
+        "Centralino: 0432 905111. "
+        "Email: comune@comune.codroipo.ud.it. "
+        "PEC: comune.codroipo@certgov.fvg.it. "
+        "Sito: www.comune.codroipo.ud.it. "
+        "Orari generali: lunedì–venerdì 09:00–12:30; martedì e giovedì anche 15:00–17:00."
+    ),
+    # --- Anagrafe ---
+    (
+        "Ufficio Anagrafe e Stato Civile del Comune di Codroipo. "
+        "Servizi: carta d'identità, certificati anagrafici, cambio di residenza, "
+        "dichiarazione di nascita, matrimonio civile, stato di famiglia, estratto di nascita. "
+        "Orari: lunedì, mercoledì, venerdì 09:00–12:30; martedì e giovedì 09:00–12:30 e 15:00–17:00. "
+        "Telefono: 0432 905111."
+    ),
+    # --- Tributi ---
+    (
+        "Ufficio Tributi del Comune di Codroipo. "
+        "Servizi: IMU (imposta municipale propria), TARI (tassa rifiuti), "
+        "addizionale IRPEF comunale, accertamenti tributari, rimborsi fiscali. "
+        "Orari: martedì e giovedì 09:00–12:00 e 15:00–17:00. "
+        "Telefono: 0432 905111."
+    ),
+    # --- Edilizia ---
+    (
+        "Ufficio Tecnico – Edilizia Privata del Comune di Codroipo. "
+        "Servizi: permesso di costruire, SCIA edilizia, certificato di agibilità, "
+        "visure catastali, condono edilizio, pratiche urbanistiche. "
+        "Orari: lunedì e mercoledì 10:00–12:00; giovedì 15:00–17:00. "
+        "Telefono: 0432 905111."
+    ),
+    # --- Servizi Sociali ---
+    (
+        "Servizi Sociali del Comune di Codroipo. "
+        "Servizi: assegno di maternità, bonus sociale energia, supporto ad anziani e disabili, "
+        "contributi economici straordinari, assistenza domiciliare, servizi per minori. "
+        "Orari: lunedì 09:00–12:00; mercoledì 15:00–17:00. "
+        "Telefono: 0432 905111."
+    ),
+    # --- Polizia Locale ---
+    (
+        "Polizia Locale del Comune di Codroipo. "
+        "Servizi: permessi ZTL, contrassegni per disabili, denunce sinistri stradali, "
+        "autorizzazioni per occupazione di suolo pubblico, controllo del territorio. "
+        "Orari: lunedì–venerdì 08:00–13:00. "
+        "Telefono: 0432 905111."
+    ),
+    # --- Prenotazione appuntamenti ---
+    (
+        "Prenotazione appuntamenti al Comune di Codroipo. "
+        "È possibile prenotare un appuntamento presso gli uffici comunali: "
+        "Anagrafe e Stato Civile, Ufficio Tributi, Ufficio Tecnico Edilizia Privata, "
+        "Servizi Sociali, Polizia Locale. "
+        "Per prenotare indicare: ufficio desiderato, nome e cognome, data e ora preferita."
+    ),
+]
 
-_OFFICE_MAP = {
-    "anagrafe": 0,
-    "tributi": 1,
-    "edilizia": 2,
-    "sociali": 3,
-    "polizia": 4,
-}
-
-
-def _format_office(office: dict) -> str:
-    services = ", ".join(office["services"])
-    return (
-        f"Ufficio: {office['name']}\n"
-        f"Servizi: {services}\n"
-        f"Orari: {office['hours']}\n"
-        f"Telefono: {office['phone']}"
-    )
-
-
-def _general_info() -> str:
-    return (
-        f"Comune di Codroipo\n"
-        f"Indirizzo: {_GENERAL_INFO['indirizzo']}\n"
-        f"Centralino: {_GENERAL_INFO['centralino']}\n"
-        f"Email: {_GENERAL_INFO['email']}\n"
-        f"PEC: {_GENERAL_INFO['pec']}\n"
-        f"Orari generali: {_GENERAL_INFO['orari_generali']}"
-    )
-
-
-def _normalize(text: str) -> str:
-    replacements = {"à": "a", "è": "e", "é": "e", "ì": "i", "ò": "o", "ù": "u", "'": " ", "'": " "}
-    t = text.lower()
-    for src, dst in replacements.items():
-        t = t.replace(src, dst)
-    return t
+_index = RagIndex()
+_index.fit(CHUNKS)
 
 
-def search(query: str) -> str:
-    q = _normalize(query)
-    matched_category: str | None = None
-    for keyword, category in _KEYWORDS.items():
-        if _normalize(keyword) in q:
-            matched_category = category
-            break
-
-    if matched_category == "generale" or matched_category is None:
-        if any(_normalize(k) in q for k in ("indirizzo", "dove", "sede", "telefono", "contatt", "email", "orari")):
-            return _general_info()
-        # no specific match: return general info + office names
-        office_names = "\n".join(f"- {o['name']}" for o in OFFICES)
+def search(query: str, top_k: int = 2) -> str:
+    results = _index.search(query, top_k=top_k)
+    if not results:
         return (
-            f"{_general_info()}\n\n"
-            f"Uffici disponibili:\n{office_names}\n\n"
-            "Puoi chiedermi informazioni su un ufficio specifico o su un servizio in particolare."
+            "Non ho trovato informazioni specifiche. "
+            "Contatta il Comune di Codroipo al numero 0432 905111 "
+            "o via email a comune@comune.codroipo.ud.it."
         )
-
-    idx = _OFFICE_MAP.get(matched_category)
-    if idx is not None:
-        return _format_office(OFFICES[idx])
-
-    return _general_info()
+    return "\n\n".join(results)
 
 
 def list_offices() -> str:

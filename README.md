@@ -12,7 +12,8 @@ src/cai_voicebot/
 ├── routers/
 │   └── vapi_tools.py            # POST /vapi/tools — the single webhook Vapi calls
 ├── services/
-│   ├── municipal_info.py        # Hardcoded Codroipo office/service data + keyword search
+│   ├── rag_index.py             # TF-IDF index (TfidfVectorizer + cosine similarity)
+│   ├── municipal_info.py        # Knowledge base chunks + search() via RagIndex
 │   └── appointment_store.py     # In-memory appointment store (keyed by booking ID)
 └── models/
     └── appointment.py           # Pydantic model: Appointment
@@ -31,16 +32,28 @@ Citizen voice
                        get_municipal    list_offices    book_appointment
                           _info()                       check_appointment
                               │                               │
-                      municipal_info.py             appointment_store.py
+                   municipal_info.search()         appointment_store.py
+                              │
+                   rag_index.RagIndex
+                   (TF-IDF + cosine sim)
+                              │
+                         CHUNKS list
+                    (hardcoded knowledge base)
 ```
 
 Vapi sends a `toolCallList` in the request body. `vapi_tools.py` parses each call, dispatches to the right service function, and returns `{ "results": [...] }`.
+
+### RAG pipeline
+
+`municipal_info.py` defines a list of self-contained text chunks (one per office + one for general info + one for appointments). At module load time, `RagIndex.fit(CHUNKS)` builds a TF-IDF matrix. At query time, `search(query)` transforms the query with the same vectorizer and returns the top-2 chunks by cosine similarity.
+
+To migrate to a scraped knowledge base: replace `CHUNKS` with content loaded from `data/scraped_chunks.json` — the rest of the pipeline is unchanged. To upgrade to semantic search: replace `TfidfVectorizer` in `rag_index.py` with a `sentence-transformers` encoder.
 
 ### Tools exposed to Vapi
 
 | Tool | Description |
 |---|---|
-| `get_municipal_info` | Keyword search over hardcoded Codroipo office/service data |
+| `get_municipal_info` | TF-IDF retrieval over Codroipo knowledge base |
 | `list_offices` | Returns all offices and their services |
 | `book_appointment` | Creates an appointment (in-memory); returns a booking ID |
 | `check_appointment` | Looks up an appointment by booking ID |
@@ -85,7 +98,9 @@ curl http://localhost:8000/health
 # {"status":"ok"}
 ```
 
-### Ask about a municipal service
+### Test the RAG retrieval
+
+The simplest way is via curl with natural-language queries (no exact keywords needed):
 
 ```bash
 curl -s -X POST http://localhost:8000/vapi/tools \
@@ -98,11 +113,45 @@ curl -s -X POST http://localhost:8000/vapi/tools \
         "type": "function",
         "function": {
           "name": "get_municipal_info",
-          "arguments": "{\"query\": \"carta d identita\"}"
+          "arguments": "{\"query\": \"come faccio la carta d identita\"}"
         }
       }]
     }
   }'
+# expect: Anagrafe chunk
+```
+
+Try these queries to verify each chunk is retrieved correctly:
+
+| Query | Expected chunk |
+|---|---|
+| `"come faccio la carta d identita"` | Anagrafe e Stato Civile |
+| `"devo pagare l IMU"` | Ufficio Tributi |
+| `"voglio costruire un garage"` | Ufficio Tecnico Edilizia |
+| `"aiuto per anziani non autosufficienti"` | Servizi Sociali |
+| `"multa in zona ZTL"` | Polizia Locale |
+| `"indirizzo del comune orari"` | chunk informazioni generali |
+
+For a quicker multi-query test, run this Python snippet directly (no server needed):
+
+```bash
+uv run python - <<'EOF'
+from cai_voicebot.services.municipal_info import search
+
+queries = [
+    ("come faccio la carta d identita", "Anagrafe"),
+    ("devo pagare l IMU", "Tributi"),
+    ("voglio costruire un garage", "Edilizia"),
+    ("aiuto per anziani non autosufficienti", "Sociali"),
+    ("multa in zona ZTL", "Polizia"),
+    ("indirizzo del comune orari", "Codroipo"),
+]
+
+for q, expected_keyword in queries:
+    result = search(q)
+    hit = "✓" if expected_keyword.lower() in result.lower() else "✗"
+    print(f"{hit} [{expected_keyword:10}] {q}")
+EOF
 ```
 
 ### List all offices
@@ -163,8 +212,6 @@ curl -s -X POST http://localhost:8000/vapi/tools \
   }'
 ```
 
----
-
 ## Interactive API docs
 
 FastAPI serves auto-generated docs at `http://localhost:8000/docs` — you can test all endpoints there without curl.
@@ -173,8 +220,10 @@ FastAPI serves auto-generated docs at `http://localhost:8000/docs` — you can t
 
 ## What's next (planned steps)
 
-- **Step 2** – Web scraping of `comune.codroipo.ud.it` + sentence-transformers embeddings + FAISS similarity search (replaces hardcoded keyword matching)
 - **Step 3** – Small frontend to display booked appointments and conversation logs
 - **Step 4** – PostgreSQL persistence for appointments
 - **Step 5** – Docker + docker-compose (backend, db, frontend)
 - **Step 6** – Vapi agent configuration export and setup guide
+- **Step 7** – JS-capable scraper (Playwright) to replace hardcoded chunks with live website content
+
+
