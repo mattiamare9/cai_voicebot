@@ -93,11 +93,37 @@ In the assistant settings, set **Server URL** to `https://<ngrok-url>/vapi/webho
 
 ### Recreating the assistant
 
-1. Create a new assistant in [Vapi dashboard](https://dashboard.vapi.ai)
-2. Set model to `gpt-4.1` (OpenAI), paste the system prompt above
-3. Create the four tools with their argument schemas, server URL = `/vapi/tools`
-4. Set assistant Server URL = `/vapi/webhook`
-5. Set voice to `Elliot` (Vapi provider) for Italian
+A sanitized export is provided in [`vapi_assistant.json`](vapi_assistant.json). The steps to import it:
+
+1. In [Vapi dashboard](https://dashboard.vapi.ai), create a new assistant and paste the JSON (excluding the `_note` field)
+2. Replace `YOUR_NGROK_URL` in the server URL with your active ngrok URL
+3. Create the four tools manually with the argument schemas below, setting server URL = `https://YOUR_NGROK_URL/vapi/tools`, then attach them to the assistant
+
+`toolIds` are not included in the export as they are account-specific. The tools must be recreated with these schemas:
+
+<details>
+<summary>Tool schemas</summary>
+
+**`get_municipal_info`**
+```json
+{ "name": "get_municipal_info", "parameters": { "type": "object", "properties": { "query": { "type": "string", "description": "Domanda in linguaggio naturale sul comune o sui suoi servizi" } }, "required": ["query"] } }
+```
+
+**`list_offices`**
+```json
+{ "name": "list_offices", "parameters": { "type": "object", "properties": {} } }
+```
+
+**`book_appointment`**
+```json
+{ "name": "book_appointment", "parameters": { "type": "object", "properties": { "office": { "type": "string" }, "citizen_name": { "type": "string" }, "date": { "type": "string", "description": "YYYY-MM-DD" }, "time": { "type": "string", "description": "HH:MM" } }, "required": ["office", "citizen_name", "date", "time"] } }
+```
+
+**`check_appointment`**
+```json
+{ "name": "check_appointment", "parameters": { "type": "object", "properties": { "booking_id": { "type": "string" } }, "required": ["booking_id"] } }
+```
+</details>
 
 ---
 
@@ -106,7 +132,11 @@ In the assistant settings, set **Server URL** to `https://<ngrok-url>/vapi/webho
 ### Docker (recommended)
 
 ```bash
+# Prima volta o dopo aver cambiato dipendenze
 docker compose up --build
+
+# Avvii successivi (il codice si ricarica automaticamente)
+docker compose up
 ```
 
 | Service | URL |
@@ -122,6 +152,7 @@ ngrok http 8000
 ```
 
 Use the resulting `https://<id>.ngrok-free.app` URL in all Vapi tool and server URL configurations.
+
 ---
 
 ## API reference

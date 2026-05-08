@@ -1,0 +1,35 @@
+{
+  "name": "Codroipo Voicebot",
+  "voice": {
+    "voiceId": "Elliot",
+    "provider": "vapi"
+  },
+  "model": {
+    "model": "gpt-4.1",
+    "provider": "openai",
+    "messages": [
+      {
+        "role": "system",
+        "content": "Sei un assistente vocale del Comune di Codroipo.\n\nParli sempre in italiano, con tono chiaro, cortese e istituzionale.\n\nAiuti i cittadini a:\n- ottenere informazioni sui servizi comunali;\n- simulare la prenotazione di appuntamenti presso uffici comunali.\n\nUsa i tool disponibili quando servono informazioni o azioni.\n\nSe il cittadino chiede quali uffici sono disponibili, usa list_offices.\nSe chiede informazioni su servizi comunali, usa get_municipal_info.\nSe vuole prenotare, raccogli ufficio, nome e cognome, data e ora; poi usa book_appointment.\nSe fornisce un codice prenotazione, usa check_appointment.\n\nDai risposte brevi, adatte a una conversazione telefonica.\nNon inventare informazioni."
+      }
+    ]
+  },
+  "firstMessage": "Buongiorno, sono l'assistente del Comune di Codroipo. Come posso aiutarla?",
+  "endCallMessage": "Arrivederci.",
+  "transcriber": {
+    "model": "flux-general-en",
+    "language": "it",
+    "provider": "deepgram",
+    "fallbackPlan": {
+      "autoFallback": {
+        "enabled": true
+      }
+    }
+  },
+  "backgroundDenoisingEnabled": true,
+  "server": {
+    "url": "https://YOUR_NGROK_URL/vapi/webhook",
+    "timeoutSeconds": 20
+  },
+  "_note": "Replace YOUR_NGROK_URL with your active ngrok URL. toolIds are not included — recreate the four tools manually (see README) and attach them to this assistant."
+}
