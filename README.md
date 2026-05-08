@@ -1,62 +1,103 @@
 # CAI Voicebot – Comune di Codroipo
 
-Voicebot prototype for municipal services. A citizen can ask questions about the Codroipo municipality and book appointments at its offices, using a Vapi voice agent backed by this FastAPI server.
+A voice assistant prototype for municipal services. Citizens can ask questions about the Comune di Codroipo and book appointments at its offices through a Vapi voice agent backed by a FastAPI server.
 
 ---
 
 ## Architecture
 
 ```
+Citizen voice / chat
+        │
+        ▼
+   Vapi agent
+        │  tool calls
+        ▼
+POST /vapi/tools          ← routers/vapi_tools.py
+        │
+        ├── get_municipal_info  → services/municipal_info.py → RagIndex (TF-IDF)
+        ├── list_offices        → services/municipal_info.py
+        ├── book_appointment    → services/appointment_store.py → PostgreSQL
+        └── check_appointment   → services/appointment_store.py → PostgreSQL
+
+POST /vapi/webhook        ← routers/vapi_tools.py
+        │ conversation-update / end-of-call-report
+        └── services/appointment_store.py → call_logs table
+
+GET  /api/appointments    ← routers/appointments.py
+GET  /api/calls           ← routers/appointments.py
+```
+
+```
 src/cai_voicebot/
-├── main.py                      # FastAPI app entry point; mounts all routers
+├── main.py
 ├── routers/
-│   └── vapi_tools.py            # POST /vapi/tools — the single webhook Vapi calls
+│   ├── vapi_tools.py        # /vapi/tools + /vapi/webhook
+│   └── appointments.py      # /api/appointments, /api/calls, DELETE endpoints
 ├── services/
-│   ├── rag_index.py             # TF-IDF index (TfidfVectorizer + cosine similarity)
-│   ├── municipal_info.py        # Knowledge base chunks + search() via RagIndex
-│   └── appointment_store.py     # In-memory appointment store (keyed by booking ID)
+│   ├── rag_index.py         # TfidfVectorizer + cosine similarity
+│   ├── municipal_info.py    # knowledge base chunks + search()
+│   └── appointment_store.py # PostgreSQL CRUD for appointments and call logs
 └── models/
-    └── appointment.py           # Pydantic model: Appointment
+    └── appointment.py
 ```
 
-### How it fits together
+### Services
+
+**`vapi_tools.py`** — the main Vapi integration point. Receives `toolCallList`, dispatches each call to the appropriate service function, returns `{"results": [...]}`. Also handles server lifecycle events (`conversation-update`, `end-of-call-report`) on `/vapi/webhook` to persist conversation transcripts.
+
+**`municipal_info.py`** — hardcoded knowledge base of 7 self-contained text chunks (one per office + general info + appointment info). At module load, `RagIndex.fit(CHUNKS)` builds a TF-IDF matrix. Queries use the same vectorizer and return top-2 chunks by cosine similarity.
+
+**`appointment_store.py`** — PostgreSQL-backed store for appointments and call logs. Tables are created automatically on first connection. Call log upserts use a prefix-matching strategy to aggregate multiple tool calls from the same conversation into a single row (see *Limitations* below).
+
+---
+
+## Vapi agent configuration
+
+### Tools
+
+Four tools are configured on the assistant, each pointing to `https://<ngrok-url>/vapi/tools` as the server URL:
+
+| Tool | Arguments | Description |
+|---|---|---|
+| `get_municipal_info` | `query: string` | TF-IDF retrieval over the knowledge base |
+| `list_offices` | — | Returns all offices with services and hours |
+| `book_appointment` | `office`, `citizen_name`, `date`, `time` | Creates an appointment, returns a booking ID |
+| `check_appointment` | `booking_id` | Looks up an appointment by ID |
+
+### System prompt
 
 ```
-Citizen voice
-     │
-     ▼
-  Vapi agent  ──── calls tools ────►  POST /vapi/tools  (routers/vapi_tools.py)
-                                              │
-                              ┌───────────────┼───────────────┐
-                              ▼               ▼               ▼
-                       get_municipal    list_offices    book_appointment
-                          _info()                       check_appointment
-                              │                               │
-                   municipal_info.search()         appointment_store.py
-                              │
-                   rag_index.RagIndex
-                   (TF-IDF + cosine sim)
-                              │
-                         CHUNKS list
-                    (hardcoded knowledge base)
+Sei un assistente vocale del Comune di Codroipo.
+
+Parli sempre in italiano, con tono chiaro, cortese e istituzionale.
+
+Aiuti i cittadini a:
+- ottenere informazioni sui servizi comunali;
+- simulare la prenotazione di appuntamenti presso uffici comunali.
+
+Usa i tool disponibili quando servono informazioni o azioni.
+
+Se il cittadino chiede quali uffici sono disponibili, usa list_offices.
+Se chiede informazioni su servizi comunali, usa get_municipal_info.
+Se vuole prenotare, raccogli ufficio, nome e cognome, data e ora; poi usa book_appointment.
+Se fornisce un codice prenotazione, usa check_appointment.
+
+Dai risposte brevi, adatte a una conversazione telefonica.
+Non inventare informazioni.
 ```
 
-Vapi sends a `toolCallList` in the request body. `vapi_tools.py` parses each call, dispatches to the right service function, and returns `{ "results": [...] }`.
+### Server URL (lifecycle events)
 
-### RAG pipeline
+In the assistant settings, set **Server URL** to `https://<ngrok-url>/vapi/webhook`. This receives `conversation-update` and `end-of-call-report` events used to persist conversation transcripts.
 
-`municipal_info.py` defines a list of self-contained text chunks (one per office + one for general info + one for appointments). At module load time, `RagIndex.fit(CHUNKS)` builds a TF-IDF matrix. At query time, `search(query)` transforms the query with the same vectorizer and returns the top-2 chunks by cosine similarity.
+### Recreating the assistant
 
-To migrate to a scraped knowledge base: replace `CHUNKS` with content loaded from `data/scraped_chunks.json` — the rest of the pipeline is unchanged. To upgrade to semantic search: replace `TfidfVectorizer` in `rag_index.py` with a `sentence-transformers` encoder.
-
-### Tools exposed to Vapi
-
-| Tool | Description |
-|---|---|
-| `get_municipal_info` | TF-IDF retrieval over Codroipo knowledge base |
-| `list_offices` | Returns all offices and their services |
-| `book_appointment` | Creates an appointment (in-memory); returns a booking ID |
-| `check_appointment` | Looks up an appointment by booking ID |
+1. Create a new assistant in [Vapi dashboard](https://dashboard.vapi.ai)
+2. Set model to `gpt-4.1` (OpenAI), paste the system prompt above
+3. Create the four tools with their argument schemas, server URL = `/vapi/tools`
+4. Set assistant Server URL = `/vapi/webhook`
+5. Set voice to `Elliot` (Vapi provider) for Italian
 
 ---
 
@@ -64,192 +105,87 @@ To migrate to a scraped knowledge base: replace `CHUNKS` with content loaded fro
 
 ### Docker (recommended)
 
-Requires Docker with the Compose plugin.
-
 ```bash
 docker compose up --build
 ```
 
-- Backend: `http://localhost:8000`
-- Frontend: `http://localhost:8501`
+| Service | URL |
+|---|---|
+| Backend | http://localhost:8000 |
+| Frontend | http://localhost:8501 |
+| Adminer (DB) | http://localhost:8080 |
 
-The frontend automatically points to the backend service inside the compose network. Stop everything with `Ctrl-C` or `docker compose down`.
-
-### Local (no Docker)
-
-Requires Python 3.12 and [uv](https://docs.astral.sh/uv/).
-
-```bash
-# install backend dependencies
-uv sync
-
-# install frontend dependencies (first time only)
-cd frontend && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && cd ..
-```
-
----
-
-## Run (local, no Docker)
-
-Terminal 1 — backend:
-
-```bash
-uv run uvicorn cai_voicebot.main:app --reload
-```
-
-Terminal 2 — frontend:
-
-```bash
-cd frontend && .venv/bin/streamlit run app.py
-```
-
-The backend starts on `http://localhost:8000`, the frontend on `http://localhost:8501`.
-
-To expose it to Vapi via ngrok:
+### Expose to Vapi via ngrok
 
 ```bash
 ngrok http 8000
 ```
 
-Use the resulting `https://<id>.ngrok-free.app` URL as the `serverUrl` in your Vapi tool configuration.
+Use the resulting `https://<id>.ngrok-free.app` URL in all Vapi tool and server URL configurations.
+---
+
+## API reference
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/health` | Health check |
+| `POST` | `/vapi/tools` | Vapi tool call webhook |
+| `POST` | `/vapi/webhook` | Vapi lifecycle events |
+| `GET` | `/api/appointments` | List all appointments |
+| `GET` | `/api/calls` | List conversation logs |
+| `DELETE` | `/api/appointments` | Wipe appointments |
+| `DELETE` | `/api/calls` | Wipe conversation logs |
+| `DELETE` | `/api/all` | Wipe everything |
+
 
 ---
 
-## Testing the endpoints manually
+## Design choices
 
-### Health check
+**TF-IDF over semantic search.** For a small, domain-specific knowledge base (7 chunks), TF-IDF with bigrams is fast, interpretable, and requires no external embedding API. The `RagIndex` class wraps `TfidfVectorizer` + cosine similarity behind a single `search(query)` interface; swapping in `sentence-transformers` later requires changing only that class.
 
-```bash
-curl http://localhost:8000/health
-# {"status":"ok"}
-```
+**One webhook endpoint for all tool calls.** Vapi sends a `toolCallList` even when a single tool is invoked. Handling it as a list means the backend is ready for parallel tool calls without any code change.
 
-### Test the RAG retrieval
+**Argument parsing with fallback.** `_parse_args()` handles `function.arguments` as both a JSON string (the common Vapi format) and a plain dict, with a final fallback to `function.parameters`. This avoids brittle failures when different Vapi model providers serialize arguments differently.
 
-The simplest way is via curl with natural-language queries (no exact keywords needed):
+**PostgreSQL from the start.** Using Postgres makes the demo reproducible across rebuilds and reflects a realistic architecture.
 
-```bash
-curl -s -X POST http://localhost:8000/vapi/tools \
-  -H "Content-Type: application/json" \
-  -d '{
-    "message": {
-      "type": "tool-calls",
-      "toolCallList": [{
-        "id": "c1",
-        "type": "function",
-        "function": {
-          "name": "get_municipal_info",
-          "arguments": "{\"query\": \"come faccio la carta d identita\"}"
-        }
-      }]
-    }
-  }'
-# expect: Anagrafe chunk
-```
+**Explicit tool guidance in the system prompt.** Rather than letting the model decide when to use tools, the prompt names each tool and the exact trigger condition (`"se il cittadino chiede quali uffici sono disponibili, usa list_offices"`). This avoids hedging responses like "I can't check that" when the tool is available.
 
-Try these queries to verify each chunk is retrieved correctly:
-
-| Query | Expected chunk |
-|---|---|
-| `"come faccio la carta d identita"` | Anagrafe e Stato Civile |
-| `"devo pagare l IMU"` | Ufficio Tributi |
-| `"voglio costruire un garage"` | Ufficio Tecnico Edilizia |
-| `"aiuto per anziani non autosufficienti"` | Servizi Sociali |
-| `"multa in zona ZTL"` | Polizia Locale |
-| `"indirizzo del comune orari"` | chunk informazioni generali |
-
-For a quicker multi-query test, run this Python snippet directly (no server needed):
-
-```bash
-uv run python - <<'EOF'
-from cai_voicebot.services.municipal_info import search
-
-queries = [
-    ("come faccio la carta d identita", "Anagrafe"),
-    ("devo pagare l IMU", "Tributi"),
-    ("voglio costruire un garage", "Edilizia"),
-    ("aiuto per anziani non autosufficienti", "Sociali"),
-    ("multa in zona ZTL", "Polizia"),
-    ("indirizzo del comune orari", "Codroipo"),
-]
-
-for q, expected_keyword in queries:
-    result = search(q)
-    hit = "✓" if expected_keyword.lower() in result.lower() else "✗"
-    print(f"{hit} [{expected_keyword:10}] {q}")
-EOF
-```
-
-### List all offices
-
-```bash
-curl -s -X POST http://localhost:8000/vapi/tools \
-  -H "Content-Type: application/json" \
-  -d '{
-    "message": {
-      "type": "tool-calls",
-      "toolCallList": [{
-        "id": "c2",
-        "type": "function",
-        "function": { "name": "list_offices", "arguments": "{}" }
-      }]
-    }
-  }'
-```
-
-### Book an appointment
-
-```bash
-curl -s -X POST http://localhost:8000/vapi/tools \
-  -H "Content-Type: application/json" \
-  -d '{
-    "message": {
-      "type": "tool-calls",
-      "toolCallList": [{
-        "id": "c3",
-        "type": "function",
-        "function": {
-          "name": "book_appointment",
-          "arguments": "{\"office\": \"Anagrafe e Stato Civile\", \"citizen_name\": \"Mario Rossi\", \"date\": \"2026-05-15\", \"time\": \"10:00\"}"
-        }
-      }]
-    }
-  }'
-# Returns a booking ID like: 3AD472A7
-```
-
-### Check an appointment
-
-```bash
-curl -s -X POST http://localhost:8000/vapi/tools \
-  -H "Content-Type: application/json" \
-  -d '{
-    "message": {
-      "type": "tool-calls",
-      "toolCallList": [{
-        "id": "c4",
-        "type": "function",
-        "function": {
-          "name": "check_appointment",
-          "arguments": "{\"booking_id\": \"3AD472A7\"}"
-        }
-      }]
-    }
-  }'
-```
-
-## Interactive API docs
-
-FastAPI serves auto-generated docs at `http://localhost:8000/docs` — you can test all endpoints there without curl.
 
 ---
 
-## What's next (planned steps)
+## Limitations
+**NO Conversation log aggregation.** In Vapi's chat playground, `chat.id` changes on every tool call rather than being stable for the whole session. 
 
-- ~~**Step 3** – Small frontend to display booked appointments and conversation logs~~ ✅
-- **Step 4** – PostgreSQL persistence for appointments
-- ~~**Step 5** – Docker + docker-compose (backend + frontend)~~ ✅
-- **Step 6** – Vapi agent configuration export and setup guide
-- **Step 7** – JS-capable scraper (Playwright) to replace hardcoded chunks with live website content
+**Knowledge base is hardcoded.** The 7 chunks were written manually. A Playwright scraper would replace them with live content from the Comune di Codroipo website; the `RagIndex` interface is unchanged.
+
+**Final assistant message not captured in chat mode.** `artifact.messages` in a tool call payload contains the conversation up to the user's last message — the assistant's response is generated *after* the tool result is returned and is therefore not in any tool call payload. The `/vapi/webhook` endpoint captures this via `conversation-update` for real voice calls, but Vapi's chat playground does not send those events to the server URL.
+
+**No authentication.** The DELETE endpoints (`/api/appointments`, `/api/calls`) are unauthenticated. Acceptable for a demo behind ngrok; not for production.
+
+**Single-node, no connection pooling.** Each request to `appointment_store` opens a new psycopg2 connection. Replacing `_conn()` with a `psycopg2.pool.ThreadedConnectionPool` would be the first scalability fix.
+
+---
+
+## What I would improve with more time
+
+- **Playwright scraper** to build the knowledge base from the live municipal website, replacing hardcoded chunks
+- **Semantic search** via `sentence-transformers` for better Italian-language retrieval
+- **Connection pooling** in the appointment store
+- **API key authentication** on admin endpoints
+- **Structured conversation storage** — currently messages are stored as a JSON blob; normalising them into a `messages` table would enable filtering, analytics, and better UI queries
+
+---
+
+## AI tools used
+
+**Claude (claude-sonnet-4-6, via Claude Code)** — used throughout the project for:
+- scaffolding the FastAPI + Docker Compose structure
+- writing and iterating on the Vapi integration code (`vapi_tools.py`, argument parsing, response format)
+- designing and implementing the conversation log feature (PostgreSQL schema, upsert logic, prefix-matching aggregation strategy)
+- frontend development (Streamlit layout, tab structure, wipe controls)
+- debugging payload structure by analysing backend logs
 
 
+All generated code was reviewed, tested against live Vapi calls, and adjusted based on observed behaviour.

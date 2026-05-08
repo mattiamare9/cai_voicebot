@@ -1,7 +1,7 @@
 import json
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from cai_voicebot.services import appointment_store, municipal_info
@@ -71,18 +71,84 @@ def _dispatch(name: str, args: dict[str, Any]) -> str:
 
 @router.post("/tools")
 async def handle_tool_calls(request: VapiToolsRequest) -> dict[str, Any]:
+    #print("VAPI TOOL REQUEST:", request.model_dump(), flush=True)
+
     message = request.message
     tool_call_list = message.get("toolCallList", [])
+    print("VAPI TOOL CALL LIST:", tool_call_list, flush=True)
 
     if not tool_call_list:
         raise HTTPException(status_code=400, detail="toolCallList vuota o assente")
 
     results = []
     for tool_call in tool_call_list:
+        # print("TOOL CALL:", tool_call, flush=True)
+
         call_id = tool_call.get("id", "")
         name = tool_call.get("function", {}).get("name", "")
         args = _parse_args(tool_call)
+        print(f"VAPI TOOL: {name} | ARGS: {args}", flush=True)
+
         result = _dispatch(name, args)
         results.append({"toolCallId": call_id, "result": result})
 
+    print("VAPI TOOL RESPONSE:", results, flush=True)
+
+    # debug: dump top-level keys and ID fields to find the stable session ID
+    call = message.get("call", {})
+    chat = message.get("chat", {})
+    artifact = message.get("artifact", {})
+    print(
+        "SESSION DEBUG | top-level keys:", list(message.keys()),
+        "| call.id:", call.get("id"),
+        "| chat.id:", chat.get("id"),
+        "| artifact.chat.id:", artifact.get("chat", {}).get("id"),
+        "| artifact keys:", list(artifact.keys()),
+        flush=True,
+    )
+
+    session_id = (
+        call.get("id")
+        or chat.get("id")
+        or artifact.get("chat", {}).get("id")
+    )
+    artifact_messages = artifact.get("messages", [])
+    if session_id and artifact_messages:
+        try:
+            appointment_store.upsert_call_log(session_id, artifact_messages)
+        except Exception as exc:
+            print(f"call_log upsert failed: {exc}", flush=True)
+
     return {"results": results}
+
+
+@router.post("/webhook")
+async def handle_vapi_webhook(request: Request) -> dict[str, Any]:
+    body = await request.json()
+    print("VAPI WEBHOOK RAW:", json.dumps(body, ensure_ascii=False)[:1000], flush=True)
+
+    # Vapi wraps all server events in {"message": {...}}
+    message = body.get("message", body)
+    msg_type = message.get("type")
+    print(f"VAPI WEBHOOK TYPE: {msg_type}", flush=True)
+
+    if msg_type in ("conversation-update", "end-of-call-report"):
+        call = message.get("call", {})
+        chat = message.get("chat", {})
+        session_id = (
+            call.get("id")
+            or chat.get("id")
+            or message.get("artifact", {}).get("chat", {}).get("id")
+        )
+        messages = (
+            message.get("messages")
+            or message.get("artifact", {}).get("messages", [])
+        )
+        print(f"VAPI WEBHOOK session_id: {session_id} | messages count: {len(messages) if messages else 0}", flush=True)
+        if session_id and messages:
+            try:
+                appointment_store.upsert_call_log(session_id, messages)
+            except Exception as exc:
+                print(f"call_log upsert failed: {exc}", flush=True)
+
+    return {"ok": True}

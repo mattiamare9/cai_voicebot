@@ -12,6 +12,7 @@ dependencies = [
     "pydantic>=2.7",
     "scikit-learn>=1.5",
     "uvicorn[standard]>=0.30",
+    "psycopg2-binary>=2.9",
 ]
 
 [project.scripts]
